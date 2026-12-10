@@ -40,13 +40,14 @@
         //根据行列设置梯度
         public void SetGrad(int row, int col, double value) => Grad[row * Cols + col] = value;
 
+
         //委托
         public Action? BackwardAction = null;
 
-        //相加操作
+        //加法
         public Tensor Add(Tensor other)
         {
-            //广播机制
+            //广播
             if (other.Rows == 1 && other.Cols == this.Cols)
             {
                 var tensor = new Tensor(this.Rows, this.Cols, new double[this.Data.Length], [this, other]);
@@ -71,6 +72,7 @@
                 return tensor;
             }
 
+            //正常加
             if (this.Rows != other.Rows || this.Cols != other.Cols)
             {
                 throw new ArgumentException("Tensors must have the same shape for addition.");
@@ -91,6 +93,70 @@
                 }
             };
             return result;
+        }
+
+        //交叉熵损失
+        public Tensor CrossEntropyLoss(List<int> targetIds)
+        {
+            if (targetIds.Count != this.Rows) throw new ArgumentException("长度不一");
+            var T = this.Rows;
+            var V = this.Cols;
+            foreach (var targetId in targetIds)
+            {
+                if (targetId >= 0 && targetId <= (V - 1))
+                {
+                    continue;
+                }
+                throw new ArgumentException("希腊奶");
+            }
+
+            var probs = new double[T * V];
+            double totalLoss = 0;
+
+            for( var r = 0; r < T; r ++)
+            {
+                var maxVal = this.Data.Skip(r * V).Take(V).Max();
+                double sumExp = 0;
+                for (var c = 0; c < V;c++)
+                {
+                    var e = Math.Exp(this.Data[r * V + c] - maxVal);
+                    probs[r * V + c] = e;
+                    sumExp += e;
+                }
+
+                for (var c = 0; c < V;c++)
+                {
+                    probs[r * V + c] /= sumExp;
+                }
+
+                var target = targetIds[r];
+                var lossRow = -(this.Data[r * V + target] - maxVal - Math.Log(sumExp));
+                totalLoss += lossRow;
+
+            }
+
+            var result = new Tensor(1, 1, [totalLoss / T], [this]);
+
+            result.BackwardAction = () =>
+            {
+                for(var r = 0; r < T; r++)
+                {
+                    for(var c = 0; c < V; c++)
+                    {
+                        var p = probs[r * V + c];
+                        if(c == targetIds[r])
+                        {
+                            this.Grad[r * V + c] += result.Grad[0] * (p - 1.0) / T;
+                        }
+                        else
+                        {
+                            this.Grad[r * V + c] += result.Grad[0] * p / T;
+                        }
+                    }
+                }
+            };
+            return result;
+
         }
 
         //求和返回一个标量张量
@@ -193,6 +259,98 @@
             return result;
         }
 
+        //转置矩阵
+        public Tensor Transpose()
+        {
+            var result = new Tensor(this.Cols, this.Rows, new double[this.Data.Length], [this]);
+            for(var row = 0; row < this.Rows;row++)
+            {
+                for (var col = 0; col < this.Cols; col++)
+                {
+                    result.Data[col * result.Cols + row] = this.Data[row * this.Cols + col];
+                }
+            }
+
+            result.BackwardAction = () =>
+            {
+                for(var row = 0;row < this.Rows;row++)
+                {
+                    for (var col = 0;col < this.Cols;col++)
+                    {
+                        this.Grad[row * this.Cols + col] += result.Grad[col * result.Cols + row]; 
+                    }
+                }
+            };
+
+            return result;
+        }
+
+        //乘标量
+        public Tensor Scale(double factor)
+        {
+            var result = new Tensor(this.Rows, this.Cols, new double[this.Data.Length], [this]);
+            for(var i = 0; i < this.Data.Length; i++)
+            {
+                result.Data[i] = this.Data[i] * factor;
+            }
+
+            result.BackwardAction = () =>
+            {
+                for (var i = 0; i < this.Data.Length; i++)
+                {
+                    this.Grad[i] += result.Grad[i] * factor;
+                }
+            };
+
+            return result;
+        }
+
+
+        public  Tensor CausalSoftmax()
+        {
+            if(this.Rows != this.Cols)
+            {
+                throw new  ArgumentException("长宽必须相等");
+            }
+
+            var result = new Tensor(this.Rows, this.Cols, new double[this.Rows * this.Cols], [this]);
+            for(var row = 0; row < this.Rows; row++)
+            {
+                double sumExp = 0;
+                var maxVal = this.Data.Skip(row * this.Cols).Take(row + 1).Max();
+                for (var col = 0;col <= row; col++)
+                {
+                    var e = Math.Exp(this.Data[row * this.Cols + col] - maxVal);
+                    result.Data[row * this.Cols + col] = e;
+                    sumExp += e;
+                }
+
+                for (var col = 0;col <= row;col++)
+                {
+                    result.Data[row * this.Cols + col] /= sumExp;
+                }
+
+            }
+
+            result.BackwardAction = () =>
+            {
+                for (var row = 0; row < this.Rows; row++)
+                {
+                    double dot = 0; 
+                    for(var col = 0;col <= row; col++)
+                    {
+                        dot += result.Data[row * result.Rows + col] * result.Grad[row * result.Rows + col];
+                    }
+                    for (var col = 0; col <= row; col++)
+                    {
+                        this.Grad[row * result.Rows + col] += result.Data[row * result.Rows + col] * (result.Grad[row * result.Rows + col] - dot);
+                    }
+                }
+            };
+
+            return result;
+        }
+
         //激活函数GELU
         public Tensor GELU()
         {
@@ -275,7 +433,7 @@
 
                     for (var col = 0; col < result.Cols; col++)
                     {
-                        this.Grad[row * result.Cols + col] = invStd * (dhxs[col] - meanDxHat - xHats[row * result.Cols + col] * meanDxHatXHat);
+                        this.Grad[row * result.Cols + col] += invStd * (dhxs[col] - meanDxHat - xHats[row * result.Cols + col] * meanDxHatXHat);
                     }
                 }
             };
@@ -328,6 +486,40 @@
                 BuildOrder(parent, visited, order);
             }
             order.Add(node);
+        }
+
+        //随机张量
+        public static Tensor Random(int rows, int cols, Random rng, double scale = 0.1)
+        {
+            var result = new Tensor(rows, cols, new double[rows * cols],[]);
+            for(var i  = 0; i < result.Data.Length; i++)
+            {
+                result.Data[i] = (rng.NextDouble() * 2.0 - 1.0) * scale;
+            }
+            return result;
+        }
+
+        //零张量
+        public static Tensor Zeros(int rows,int cols)
+        {
+            var result = new Tensor(rows, cols, new double[rows * cols], []);
+            for (var i = 0; i < result.Data.Length; i++)
+            {
+                result.Data[i] = 0;
+            }
+            return result;
+        }
+
+
+        //1张量
+        public static Tensor Ones(int rows, int cols)
+        {
+            var result = new Tensor(rows, cols, new double[rows * cols], []);
+            for (var i = 0; i < result.Data.Length; i++)
+            {
+                result.Data[i] = 1;
+            }
+            return result;
         }
     }
 }
